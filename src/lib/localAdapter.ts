@@ -41,20 +41,22 @@ function createInitialStore(): LocalVaultStore {
         modifiedTime: now,
         content: `# Welcome to DriveNotes
 
-A lightweight, **open-source**, Logseq & Obsidian inspired Markdown workspace built to run as a pure static site (GitHub Pages) backed by **Google Drive** — with an explicit **Save** button instead of fragile real-time sync.
+> [!TIP] Obsidian + Logseq UX on Google Drive
+> Plain \`.md\` files stored privately in your Google Drive, with multi-tabs, interactive Graph View (\`Ctrl+G\`), \`/\` slash commands, and an explicit **Save** button (\`Ctrl+S\`).
 
-## Quick Highlights
-- **Manual Save (\`Ctrl+S\`)**: Edit freely; hit **Save** when you want to write to Google Drive.
-- **Draft Protection**: Unsaved edits stay cached in your browser so you never lose work if your tab reloads or your Google session expires.
-- **Outliner-Friendly**: Press \`Tab\` / \`Shift+Tab\` on bullet lines to indent/outdent, and \`Enter\` to continue bullets or checklists.
-- **Wiki-Links & Backlinks**: Type \`[[\` to autocomplete links like [[Google Drive Setup]] or [[${today}]].
-- **Quick Switcher**: Press \`Ctrl+K\` (or \`Cmd+K\`) to search across notes and tags.
+## Power Shortcuts
+- **Toggle Todo**: Press \`Ctrl+Enter\` on any line — or click checkboxes and \`TODO\` badges right in Preview!
+- **Outliner Move & Indent**: \`Tab\` / \`Shift+Tab\` indents bullets, \`Alt+↑\` / \`Alt+↓\` moves lines up or down.
+- **Slash Commands**: Type \`/\` anywhere to insert callouts, todos, headings, tables, or today's date.
+- **Wiki-Links & Graph**: Type \`[[\` to link notes like [[Google Drive Setup]] or [[${today}]], and press \`Ctrl+G\` for Knowledge Graph.
+- **Command Palette**: Press \`Ctrl+K\` to jump to any note, search content, or run commands.
+- **Focus Space**: Press \`Ctrl+\\\` to collapse the sidebar or \`Ctrl+E\` to switch Edit / Preview.
 
-## Try Interactive Checklists
-- [x] Explore the local demo vault
-- [ ] Click a \`[[wiki-link]]\` in the Preview pane (try [[Google Drive Setup]])
-- [ ] Press **Today** in the sidebar to open your daily journal
-- [ ] Connect your Google Drive in **Settings** #setup #drive
+## Try Interactive Todos (Click in Preview!)
+- [x] Explore the multi-tab Obsidian workspace
+- [ ] Click this checkbox in Preview mode to toggle it
+- TODO Try clicking this Logseq-style TODO badge #logseq
+- [ ] Open [[Google Drive Setup]] and connect your Drive #setup #drive
 
 ## Related Notes
 - [[Google Drive Setup]]

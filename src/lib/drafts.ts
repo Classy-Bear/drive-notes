@@ -3,6 +3,7 @@ import type { VaultConfig, ThemeMode, EditorViewMode } from '../types';
 const CONFIG_KEY = 'drivenotes:config:v1';
 const DRAFT_PREFIX = 'drivenotes:draft:v1:';
 const UI_PREFS_KEY = 'drivenotes:uiprefs:v1';
+const PINNED_KEY = 'drivenotes:pinned:v1';
 
 export const DEFAULT_CONFIG: VaultConfig = {
   mode: 'local',
@@ -57,6 +58,25 @@ export function loadUiPrefs(): UiPrefs {
 
 export function saveUiPrefs(prefs: UiPrefs): void {
   localStorage.setItem(UI_PREFS_KEY, JSON.stringify(prefs));
+}
+
+export function loadPinnedIds(vaultKey: string): string[] {
+  try {
+    const raw = localStorage.getItem(`${PINNED_KEY}:${vaultKey}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function savePinnedIds(vaultKey: string, ids: string[]): void {
+  try {
+    localStorage.setItem(`${PINNED_KEY}:${vaultKey}`, JSON.stringify(ids));
+  } catch {
+    // ignore
+  }
 }
 
 export interface StoredDraft {

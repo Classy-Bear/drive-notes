@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bold,
   CheckSquare,
@@ -8,21 +8,34 @@ import {
   Italic,
   Link2,
   List,
+  ListTodo,
+  MessageSquareQuote,
+  Slash,
+  Table,
 } from 'lucide-react';
-import type { EditorViewMode, NoteItem } from '../types';
+import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import {
+  getTodayIsoDate,
+  moveLineVertical,
   renderMarkdownToHtml,
   toggleCheckboxAtIndex,
   toggleLogseqTodoAtIndex,
-} from '../lib/markdown';
+  toggleTodoOnLine,
+} from '@/lib/markdown';
+import type { BacklinkMatch, EditorViewMode, NoteItem } from '@/types';
 
 interface MarkdownEditorProps {
   note: NoteItem;
   content: string;
   viewMode: EditorViewMode;
   allNotes: NoteItem[];
+  backlinks: BacklinkMatch[];
   existingNoteKeys: Set<string>;
+  scrollToHeading: { slug: string; nonce: number } | null;
   onChange: (nextContent: string) => void;
+  onInlineRename: (newTitle: string) => Promise<void>;
+  onSelectNote: (noteId: string) => void;
   onFollowWikiLink: (targetTitle: string) => void;
   onSelectTag: (tag: string) => void;
   onDownloadMarkdown: () => void;
@@ -33,34 +46,116 @@ interface WikiSuggestState {
   query: string;
 }
 
+interface SlashState {
+  startOffset: number;
+  query: string;
+}
+
+interface SlashCommand {
+  id: string;
+  label: string;
+  hint: string;
+  insert: () => string;
+}
+
+const SLASH_COMMANDS: SlashCommand[] = [
+  { id: 'todo', label: 'Checkbox Todo', hint: '- [ ] task', insert: () => '- [ ] ' },
+  { id: 'logseq-todo', label: 'Logseq TODO', hint: '- TODO task', insert: () => '- TODO ' },
+  { id: 'h2', label: 'Heading 2', hint: '## Section', insert: () => '## ' },
+  { id: 'h3', label: 'Heading 3', hint: '### Subsection', insert: () => '### ' },
+  {
+    id: 'callout-note',
+    label: 'Callout: Note',
+    hint: '> [!NOTE]',
+    insert: () => '> [!NOTE] Note\n> ',
+  },
+  {
+    id: 'callout-tip',
+    label: 'Callout: Tip',
+    hint: '> [!TIP]',
+    insert: () => '> [!TIP] Tip\n> ',
+  },
+  {
+    id: 'code',
+    label: 'Code Block',
+    hint: '```lang',
+    insert: () => '```\n\n```',
+  },
+  {
+    id: 'table',
+    label: 'Table',
+    hint: '2x2 Markdown table',
+    insert: () => '| Column 1 | Column 2 |\n| --- | --- |\n| Cell 1 | Cell 2 |\n',
+  },
+  {
+    id: 'today',
+    label: "Today's Date",
+    hint: '[[YYYY-MM-DD]]',
+    insert: () => `[[${getTodayIsoDate()}]]`,
+  },
+  { id: 'divider', label: 'Divider', hint: '---', insert: () => '\n---\n' },
+];
+
 export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   note,
   content,
   viewMode,
   allNotes,
+  backlinks,
   existingNoteKeys,
+  scrollToHeading,
   onChange,
+  onInlineRename,
+  onSelectNote,
   onFollowWikiLink,
   onSelectTag,
   onDownloadMarkdown,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
+
   const [wikiSuggest, setWikiSuggest] = useState<WikiSuggestState | null>(null);
-  const [suggestIndex, setSuggestIndex] = useState(0);
+  const [slashState, setSlashState] = useState<SlashState | null>(null);
+  const [menuIndex, setMenuIndex] = useState(0);
+
+  const [titleDraft, setTitleDraft] = useState(note.title);
+  const [isEditingTitle, setIsEditingTitle] = useState(false);
+
+  useEffect(() => {
+    setTitleDraft(note.title);
+    setIsEditingTitle(false);
+    setWikiSuggest(null);
+    setSlashState(null);
+  }, [note.id, note.title]);
+
+  // Smooth scroll Preview when user clicks an Outline heading
+  useEffect(() => {
+    if (!scrollToHeading || !previewRef.current) return;
+    const el = previewRef.current.querySelector(`#heading-${CSS.escape(scrollToHeading.slug)}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [scrollToHeading]);
 
   const previewHtml = useMemo(
     () => (viewMode === 'edit' ? '' : renderMarkdownToHtml(content, existingNoteKeys)),
     [content, existingNoteKeys, viewMode]
   );
 
+  const previewHasLeadingH1 = useMemo(
+    () => /^\s*#\s+/.test(content),
+    [content]
+  );
+
   const stats = useMemo(() => {
     const trimmed = content.trim();
     const words = trimmed ? trimmed.split(/\s+/).length : 0;
     const lines = content ? content.split('\n').length : 0;
-    return { words, lines, chars: content.length };
+    const readMins = Math.max(1, Math.round(words / 220));
+    return { words, lines, readMins };
   }, [content]);
 
-  const suggestions = useMemo(() => {
+  const wikiSuggestions = useMemo(() => {
     if (!wikiSuggest) return [];
     const q = wikiSuggest.query.trim().toLowerCase();
     return allNotes
@@ -69,20 +164,45 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       .slice(0, 8);
   }, [wikiSuggest, allNotes, note.id]);
 
-  const detectWikiAutocomplete = (value: string, cursorPos: number) => {
+  const slashSuggestions = useMemo(() => {
+    if (!slashState) return [];
+    const q = slashState.query.trim().toLowerCase();
+    return SLASH_COMMANDS.filter(
+      (cmd) =>
+        !q ||
+        cmd.label.toLowerCase().includes(q) ||
+        cmd.id.includes(q) ||
+        cmd.hint.toLowerCase().includes(q)
+    );
+  }, [slashState]);
+
+  const detectPopovers = (value: string, cursorPos: number) => {
     const before = value.slice(0, cursorPos);
+
+    // 1. Check [[wiki-link]] trigger
     const openIdx = before.lastIndexOf('[[');
-    if (openIdx === -1) {
-      setWikiSuggest(null);
+    if (openIdx !== -1) {
+      const between = before.slice(openIdx + 2);
+      if (!between.includes(']]') && !between.includes('\n')) {
+        setWikiSuggest({ startOffset: openIdx, query: between });
+        setSlashState(null);
+        setMenuIndex(0);
+        return;
+      }
+    }
+    setWikiSuggest(null);
+
+    // 2. Check Logseq-style /slash command trigger (at line start or after whitespace)
+    const lineStart = before.lastIndexOf('\n') + 1;
+    const lineSlice = before.slice(lineStart);
+    const slashMatch = /(?:^|\s)\/([a-zA-Z0-9-]*)$/.exec(lineSlice);
+    if (slashMatch) {
+      const slashPos = lineStart + lineSlice.lastIndexOf('/');
+      setSlashState({ startOffset: slashPos, query: slashMatch[1] });
+      setMenuIndex(0);
       return;
     }
-    const between = before.slice(openIdx + 2);
-    if (between.includes(']]') || between.includes('\n')) {
-      setWikiSuggest(null);
-      return;
-    }
-    setWikiSuggest({ startOffset: openIdx, query: between });
-    setSuggestIndex(0);
+    setSlashState(null);
   };
 
   const applyWikiSuggestion = (targetTitle: string) => {
@@ -98,6 +218,25 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
     setWikiSuggest(null);
 
     const nextCursor = before.length + insertion.length + (needsClose ? 0 : 2);
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(nextCursor, nextCursor);
+    });
+  };
+
+  const applySlashCommand = (cmd: SlashCommand) => {
+    const el = textareaRef.current;
+    if (!el || !slashState) return;
+    const cursorPos = el.selectionStart;
+    const before = content.slice(0, slashState.startOffset);
+    const after = content.slice(cursorPos);
+    const insertion = cmd.insert();
+    const next = before + insertion + after;
+    onChange(next);
+    setSlashState(null);
+
+    const nextCursor =
+      cmd.id === 'code' ? before.length + 4 : before.length + insertion.length;
     requestAnimationFrame(() => {
       el.focus();
       el.setSelectionRange(nextCursor, nextCursor);
@@ -134,24 +273,34 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
     });
   };
 
+  const commitInlineTitle = async () => {
+    setIsEditingTitle(false);
+    const trimmed = titleDraft.trim();
+    if (!trimmed || trimmed === note.title) {
+      setTitleDraft(note.title);
+      return;
+    }
+    await onInlineRename(trimmed);
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     const el = e.currentTarget;
 
     // Wiki-link autocomplete navigation
-    if (wikiSuggest && suggestions.length > 0) {
+    if (wikiSuggest && wikiSuggestions.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setSuggestIndex((i) => (i + 1) % suggestions.length);
+        setMenuIndex((i) => (i + 1) % wikiSuggestions.length);
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setSuggestIndex((i) => (i - 1 + suggestions.length) % suggestions.length);
+        setMenuIndex((i) => (i - 1 + wikiSuggestions.length) % wikiSuggestions.length);
         return;
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
         e.preventDefault();
-        applyWikiSuggestion(suggestions[suggestIndex].title);
+        applyWikiSuggestion(wikiSuggestions[menuIndex].title);
         return;
       }
       if (e.key === 'Escape') {
@@ -161,7 +310,73 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       }
     }
 
-    // Outliner-friendly Tab / Shift+Tab indentation
+    // Slash command palette navigation
+    if (slashState && slashSuggestions.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setMenuIndex((i) => (i + 1) % slashSuggestions.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setMenuIndex((i) => (i - 1 + slashSuggestions.length) % slashSuggestions.length);
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        applySlashCommand(slashSuggestions[menuIndex]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSlashState(null);
+        return;
+      }
+    }
+
+    // Ctrl+B bold / Ctrl+I italic
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'b') {
+      e.preventDefault();
+      wrapSelection('**', '**', 'bold');
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'i') {
+      e.preventDefault();
+      wrapSelection('*', '*', 'italic');
+      return;
+    }
+
+    // Ctrl+Enter: Obsidian/Logseq toggle todo on current line
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      const { nextText, nextCursor } = toggleTodoOnLine(content, el.selectionStart);
+      onChange(nextText);
+      requestAnimationFrame(() => {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      });
+      return;
+    }
+
+    // Alt+ArrowUp / Alt+ArrowDown: Logseq/Obsidian move line up/down
+    if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault();
+      const moved = moveLineVertical(
+        content,
+        el.selectionStart,
+        e.key === 'ArrowUp' ? 'up' : 'down'
+      );
+      if (moved) {
+        onChange(moved.nextText);
+        requestAnimationFrame(() => {
+          el.focus();
+          el.setSelectionRange(moved.nextCursor, moved.nextCursor);
+        });
+      }
+      return;
+    }
+
+    // Outliner Tab / Shift+Tab indentation
     if (e.key === 'Tab') {
       e.preventDefault();
       const start = el.selectionStart;
@@ -201,7 +416,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       return;
     }
 
-    // Auto-continue bullets, checkboxes, and numbered lists on Enter
+    // Auto-continue bullets, checklists, Logseq TODOs, and numbered lists on Enter
     if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
       const start = el.selectionStart;
       const end = el.selectionEnd;
@@ -215,9 +430,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
         e.preventDefault();
         const [, indent, bullet, rest] = checkMatch;
         if (!rest.trim()) {
-          // Empty checklist item -> exit list
-          const next = content.slice(0, lineStart) + content.slice(start);
-          onChange(next);
+          onChange(content.slice(0, lineStart) + content.slice(start));
           requestAnimationFrame(() => el.setSelectionRange(lineStart, lineStart));
         } else {
           const insert = `\n${indent}${bullet} [ ] `;
@@ -234,8 +447,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
         e.preventDefault();
         const [, indent, bullet, rest] = bulletMatch;
         if (!rest.trim()) {
-          const next = content.slice(0, lineStart) + content.slice(start);
-          onChange(next);
+          onChange(content.slice(0, lineStart) + content.slice(start));
           requestAnimationFrame(() => el.setSelectionRange(lineStart, lineStart));
         } else {
           const insert = `\n${indent}${bullet} `;
@@ -252,8 +464,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
         e.preventDefault();
         const [, indent, numStr, rest] = numMatch;
         if (!rest.trim()) {
-          const next = content.slice(0, lineStart) + content.slice(start);
-          onChange(next);
+          onChange(content.slice(0, lineStart) + content.slice(start));
           requestAnimationFrame(() => el.setSelectionRange(lineStart, lineStart));
         } else {
           const insert = `\n${indent}${Number(numStr) + 1}. `;
@@ -269,7 +480,6 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   const handlePreviewClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
 
-    // Interactive Markdown checklist toggle (- [ ] / - [x])
     const checkboxEl = target.closest('input[data-checkbox-idx]') as HTMLInputElement | null;
     if (checkboxEl) {
       e.preventDefault();
@@ -280,7 +490,6 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       return;
     }
 
-    // Interactive Logseq-style TODO / DOING / DONE toggle
     const todoEl = target.closest('[data-todo-idx]') as HTMLElement | null;
     if (todoEl) {
       e.preventDefault();
@@ -291,7 +500,6 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       return;
     }
 
-    // Wiki-link navigation
     const linkEl = target.closest('a[data-wikilink]') as HTMLElement | null;
     if (linkEl) {
       e.preventDefault();
@@ -300,7 +508,6 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       return;
     }
 
-    // Tag filter
     const tagEl = target.closest('[data-tag]') as HTMLElement | null;
     if (tagEl) {
       const tag = tagEl.getAttribute('data-tag');
@@ -309,104 +516,291 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   };
 
   return (
-    <div className="editor-shell">
+    <div className="flex min-w-0 flex-1 flex-col h-full bg-background">
+      {/* Subtle formatting toolbar when editing */}
       {viewMode !== 'preview' && (
-        <div className="format-toolbar">
-          <div className="format-toolbar-group">
-            <button type="button" className="fmt-btn" onClick={() => prefixCurrentLine('## ')} title="Heading">
-              <Heading2 size={14} />
-            </button>
-            <button type="button" className="fmt-btn" onClick={() => wrapSelection('**', '**', 'bold')} title="Bold">
-              <Bold size={14} />
-            </button>
-            <button type="button" className="fmt-btn" onClick={() => wrapSelection('*', '*', 'italic')} title="Italic">
-              <Italic size={14} />
-            </button>
-            <button type="button" className="fmt-btn" onClick={() => prefixCurrentLine('- ')} title="Bullet item">
-              <List size={14} />
-            </button>
-            <button type="button" className="fmt-btn" onClick={() => prefixCurrentLine('- [ ] ')} title="Checklist item">
-              <CheckSquare size={14} />
-            </button>
-            <button type="button" className="fmt-btn" onClick={() => wrapSelection('`', '`', 'code')} title="Inline code">
-              <Code size={14} />
-            </button>
-            <button
-              type="button"
-              className="fmt-btn"
-              onClick={() => wrapSelection('[[', ']]', 'Note Name')}
-              title="Insert [[wiki-link]]"
+        <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-background/80 px-3 py-1">
+          <div className="flex items-center gap-0.5 overflow-x-auto">
+            <Button variant="ghost" size="icon-sm" onClick={() => prefixCurrentLine('## ')} title="Heading 2">
+              <Heading2 className="h-3.5 w-3.5" />
+            </Button>
+            <Button variant="ghost" size="icon-sm" onClick={() => wrapSelection('**', '**', 'bold')} title="Bold (Ctrl+B)">
+              <Bold className="h-3.5 w-3.5" />
+            </Button>
+            <Button variant="ghost" size="icon-sm" onClick={() => wrapSelection('*', '*', 'italic')} title="Italic (Ctrl+I)">
+              <Italic className="h-3.5 w-3.5" />
+            </Button>
+            <div className="mx-1 h-3.5 w-px bg-border" />
+            <Button variant="ghost" size="icon-sm" onClick={() => prefixCurrentLine('- ')} title="Bullet item">
+              <List className="h-3.5 w-3.5" />
+            </Button>
+            <Button variant="ghost" size="icon-sm" onClick={() => prefixCurrentLine('- [ ] ')} title="Checklist todo (Ctrl+Enter)">
+              <CheckSquare className="h-3.5 w-3.5" />
+            </Button>
+            <Button variant="ghost" size="icon-sm" onClick={() => prefixCurrentLine('- TODO ')} title="Logseq TODO item">
+              <ListTodo className="h-3.5 w-3.5" />
+            </Button>
+            <div className="mx-1 h-3.5 w-px bg-border" />
+            <Button variant="ghost" size="icon-sm" onClick={() => prefixCurrentLine('> [!NOTE] Note\n> ')} title="Obsidian Callout">
+              <MessageSquareQuote className="h-3.5 w-3.5" />
+            </Button>
+            <Button variant="ghost" size="icon-sm" onClick={() => wrapSelection('`', '`', 'code')} title="Inline code">
+              <Code className="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => prefixCurrentLine('| Column 1 | Column 2 |\n| --- | --- |\n| Cell 1 | Cell 2 |\n')}
+              title="Insert Table"
             >
-              <Link2 size={14} />
-            </button>
+              <Table className="h-3.5 w-3.5" />
+            </Button>
+            <Button variant="ghost" size="icon-sm" onClick={() => wrapSelection('[[', ']]', 'Note Name')} title="Insert [[wiki-link]]">
+              <Link2 className="h-3.5 w-3.5" />
+            </Button>
           </div>
-          <div className="format-toolbar-group">
-            <button type="button" className="fmt-btn" onClick={onDownloadMarkdown} title="Download .md file">
-              <Download size={14} />
-            </button>
+
+          <div className="flex items-center gap-2">
+            <span className="hidden sm:inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+              <Slash className="h-3 w-3" /> commands
+            </span>
+            <Button variant="ghost" size="icon-sm" onClick={onDownloadMarkdown} title="Download .md">
+              <Download className="h-3.5 w-3.5" />
+            </Button>
           </div>
         </div>
       )}
 
-      <div className={`editor-panes mode-${viewMode}`}>
+      {/* Main Editor + Preview Split Canvas */}
+      <div
+        className={cn(
+          'grid min-h-0 flex-1 overflow-hidden',
+          viewMode === 'split' ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'
+        )}
+      >
         {viewMode !== 'preview' && (
-          <div className="editor-pane-write">
+          <div
+            className={cn(
+              'relative flex min-h-0 flex-col bg-background overflow-hidden',
+              viewMode === 'split' && 'lg:border-r lg:border-border'
+            )}
+          >
+            {/* Obsidian-style inline renameable note title (centered in full Edit mode) */}
+            <div
+              className={cn(
+                'w-full px-6 pt-5 pb-1 sm:px-8',
+                viewMode === 'edit' && 'mx-auto max-w-[800px]'
+              )}
+            >
+              {note.folderPath && (
+                <div className="mb-1 text-[11px] font-medium text-muted-foreground/80">
+                  {note.folderPath}
+                </div>
+              )}
+              {isEditingTitle ? (
+                <input
+                  type="text"
+                  autoFocus
+                  value={titleDraft}
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onBlur={() => void commitInlineTitle()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void commitInlineTitle();
+                    } else if (e.key === 'Escape') {
+                      setTitleDraft(note.title);
+                      setIsEditingTitle(false);
+                    }
+                  }}
+                  className="w-full bg-transparent text-2xl font-bold tracking-tight text-foreground outline-none border-b border-primary pb-0.5"
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setIsEditingTitle(true)}
+                  title="Click to rename note"
+                  className="block w-full truncate text-left text-2xl font-bold tracking-tight text-foreground hover:text-primary/90 transition-colors cursor-text"
+                >
+                  {note.title}
+                </button>
+              )}
+            </div>
+
             <textarea
               ref={textareaRef}
-              className="markdown-textarea"
               value={content}
               spellCheck
-              placeholder="Start writing in Markdown… Use - for bullets, Tab to indent, [[ to link notes, and Ctrl+S to save."
+              placeholder="Write in Markdown… Type / for commands, [[ to link notes, Tab to indent, Alt+↑/↓ to move lines, Ctrl+Enter to toggle todos."
               onChange={(e) => {
                 onChange(e.target.value);
-                detectWikiAutocomplete(e.target.value, e.target.selectionStart);
+                detectPopovers(e.target.value, e.target.selectionStart);
               }}
               onClick={(e) =>
-                detectWikiAutocomplete(e.currentTarget.value, e.currentTarget.selectionStart)
+                detectPopovers(e.currentTarget.value, e.currentTarget.selectionStart)
               }
               onKeyDown={handleKeyDown}
+              className={cn(
+                'flex-1 w-full resize-none border-0 bg-transparent px-6 pt-2 pb-16 sm:px-8 font-mono text-[13.5px] leading-[1.78] text-foreground outline-none placeholder:text-muted-foreground/60',
+                viewMode === 'edit' && 'mx-auto max-w-[800px]'
+              )}
             />
 
-            {wikiSuggest && suggestions.length > 0 && (
-              <div className="wiki-suggest-popover" role="listbox" aria-label="Link to note">
-                <div className="wiki-suggest-header">Link to note</div>
-                {suggestions.map((item, idx) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`wiki-suggest-item ${idx === suggestIndex ? 'active' : ''}`}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      applyWikiSuggestion(item.title);
-                    }}
-                  >
-                    <span>{item.title}</span>
-                    {item.folderPath && <span className="wiki-suggest-path">{item.folderPath}</span>}
-                  </button>
-                ))}
+            {/* [[ Wiki-Link Autocomplete Popover */}
+            {wikiSuggest && wikiSuggestions.length > 0 && (
+              <div
+                role="listbox"
+                aria-label="Link to note"
+                className="absolute bottom-4 left-6 z-20 w-[min(320px,calc(100%-3rem))] overflow-hidden rounded-xl border border-border bg-popover shadow-2xl animate-fade-in"
+              >
+                <div className="border-b border-border px-3 py-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Link to note
+                </div>
+                <div className="max-h-56 overflow-y-auto p-1">
+                  {wikiSuggestions.map((item, idx) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        applyWikiSuggestion(item.title);
+                      }}
+                      className={cn(
+                        'flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer',
+                        idx === menuIndex
+                          ? 'bg-primary/15 text-primary font-medium'
+                          : 'text-foreground hover:bg-accent'
+                      )}
+                    >
+                      <span className="truncate">{item.title}</span>
+                      {item.folderPath && (
+                        <span className="shrink-0 text-[10.5px] text-muted-foreground">
+                          {item.folderPath}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* / Slash Command Popover */}
+            {slashState && slashSuggestions.length > 0 && (
+              <div
+                role="listbox"
+                aria-label="Slash commands"
+                className="absolute bottom-4 left-6 z-20 w-[min(300px,calc(100%-3rem))] overflow-hidden rounded-xl border border-border bg-popover shadow-2xl animate-fade-in"
+              >
+                <div className="border-b border-border px-3 py-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Insert block
+                </div>
+                <div className="max-h-60 overflow-y-auto p-1">
+                  {slashSuggestions.map((cmd, idx) => (
+                    <button
+                      key={cmd.id}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        applySlashCommand(cmd);
+                      }}
+                      className={cn(
+                        'flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer',
+                        idx === menuIndex
+                          ? 'bg-primary/15 text-primary font-medium'
+                          : 'text-foreground hover:bg-accent'
+                      )}
+                    >
+                      <span>{cmd.label}</span>
+                      <span className="font-mono text-[10.5px] text-muted-foreground">
+                        {cmd.hint}
+                      </span>
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
           </div>
         )}
 
         {viewMode !== 'edit' && (
-          <div className="editor-pane-preview" onClick={handlePreviewClick}>
-            <article
-              className="markdown-preview"
-              dangerouslySetInnerHTML={{ __html: previewHtml }}
-            />
+          <div
+            ref={previewRef}
+            onClick={handlePreviewClick}
+            className={cn(
+              'overflow-y-auto bg-background px-6 py-6 sm:px-10',
+              viewMode === 'split' && 'hidden lg:block'
+            )}
+          >
+            <div className="mx-auto max-w-[740px]">
+              {viewMode === 'preview' && !previewHasLeadingH1 && (
+                <div className="mb-4">
+                  {note.folderPath && (
+                    <div className="mb-1 text-[11px] font-medium text-muted-foreground/80">
+                      {note.folderPath}
+                    </div>
+                  )}
+                  <div className="text-3xl font-bold tracking-tight text-foreground">
+                    {note.title}
+                  </div>
+                </div>
+              )}
+              <article
+                className="obsidian-prose"
+                dangerouslySetInnerHTML={{ __html: previewHtml }}
+              />
+
+              {/* Logseq-style inline Linked References footer */}
+              {backlinks.length > 0 && (
+                <section className="mt-10 border-t border-border pt-5">
+                  <div className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    <Link2 className="h-3.5 w-3.5 text-primary" />
+                    <span>{backlinks.length} Linked {backlinks.length === 1 ? 'Reference' : 'References'}</span>
+                  </div>
+                  <div className="space-y-2.5">
+                    {backlinks.map((match) => (
+                      <button
+                        key={match.sourceNote.id}
+                        type="button"
+                        onClick={() => onSelectNote(match.sourceNote.id)}
+                        className="block w-full rounded-lg border border-border bg-card/70 px-3.5 py-2.5 text-left transition-colors hover:border-primary/60 hover:bg-card cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs font-semibold text-primary">
+                          <span>{match.sourceNote.title}</span>
+                          {match.sourceNote.folderPath && (
+                            <span className="text-[11px] font-normal text-muted-foreground">
+                              {match.sourceNote.folderPath}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1 space-y-0.5">
+                          {match.snippets.slice(0, 2).map((snip, idx) => (
+                            <p key={idx} className="truncate text-xs text-muted-foreground">
+                              {snip}
+                            </p>
+                          ))}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
           </div>
         )}
       </div>
 
-      <footer className="editor-statusbar">
-        <span>
+      {/* Obsidian-style subtle status bar */}
+      <footer className="flex h-7 shrink-0 items-center justify-between border-t border-border bg-sidebar px-3.5 text-[11px] text-muted-foreground select-none">
+        <span className="truncate">
           {note.folderPath ? `${note.folderPath}/${note.name}` : note.name}
         </span>
-        <div className="editor-statusbar-right">
+        <div className="flex items-center gap-3.5 shrink-0">
           <span>{stats.words} words</span>
-          <span>{stats.lines} lines</span>
-          <span className="hide-mobile">Tab indents · [[ links · Ctrl+S saves</span>
+          <span className="hidden sm:inline">{stats.lines} lines</span>
+          <span className="hidden md:inline">{stats.readMins} min read</span>
+          <span className="hidden xl:inline text-muted-foreground/75">
+            Ctrl+Enter todo · Alt+↑/↓ move · Ctrl+E mode · Ctrl+S save
+          </span>
         </div>
       </footer>
     </div>

@@ -1,6 +1,17 @@
-import React, { useState } from 'react';
-import { Check, Cloud, Copy, Download, HardDrive, LogOut, X } from 'lucide-react';
-import type { DriveScopeMode, VaultConfig } from '../types';
+import React, { useEffect, useState } from 'react';
+import { Check, Cloud, Copy, Download, HardDrive, LogOut } from 'lucide-react';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Badge } from '@/components/ui/badge';
+import { cn } from '@/lib/utils';
+import type { DriveScopeMode, VaultConfig } from '@/types';
 
 interface SettingsModalProps {
   open: boolean;
@@ -33,7 +44,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [scope, setScope] = useState<DriveScopeMode>(config.driveScope || 'drive.file');
   const [copiedOrigin, setCopiedOrigin] = useState(false);
 
-  if (!open) return null;
+  useEffect(() => {
+    if (open) {
+      setClientId(config.googleClientId);
+      setFolderName(config.driveFolderName || 'DriveNotes');
+      setFolderId(config.driveFolderId || '');
+      setScope(config.driveScope || 'drive.file');
+    }
+  }, [open, config]);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://<user>.github.io';
 
@@ -43,7 +61,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setCopiedOrigin(true);
       setTimeout(() => setCopiedOrigin(false), 1800);
     } catch {
-      // ignore clipboard errors
+      // ignore
     }
   };
 
@@ -59,48 +77,53 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-header">
-          <div className="modal-title-row">
-            <Cloud size={18} className="text-accent" />
-            <h2>Vault & Google Drive Settings</h2>
-          </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close settings">
-            <X size={16} />
-          </button>
-        </div>
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent className="p-0">
+        <DialogHeader>
+          <DialogTitle>
+            <Cloud className="h-4 w-4 text-primary" />
+            <span>Vault &amp; Google Drive Settings</span>
+          </DialogTitle>
+          <DialogDescription>
+            Store plain Markdown files privately in your own Google Drive with manual Save.
+          </DialogDescription>
+        </DialogHeader>
 
-        <div className="modal-body">
-          <div className="mode-banner">
-            <div>
-              <strong>Current Vault:</strong>{' '}
-              {config.mode === 'drive'
-                ? isDriveConnected
-                  ? `Google Drive (${config.driveFolderName || 'DriveNotes'})`
-                  : 'Google Drive (Not signed in)'
-                : 'Local Demo Vault (Browser storage)'}
+        <div className="p-5 space-y-4 text-xs">
+          {/* Current status banner */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background p-3">
+            <div className="flex items-center gap-2">
+              <span className="font-medium text-foreground">Current Vault:</span>
+              {config.mode === 'drive' ? (
+                <Badge variant={isDriveConnected ? 'success' : 'warning'}>
+                  {isDriveConnected
+                    ? `Drive · ${config.driveFolderName || 'DriveNotes'}`
+                    : 'Drive · Not signed in'}
+                </Badge>
+              ) : (
+                <Badge variant="secondary">Local Demo Vault</Badge>
+              )}
             </div>
-            <div className="mode-banner-actions">
+            <div className="flex items-center gap-1.5">
               {config.mode === 'drive' && isDriveConnected && (
-                <button type="button" className="btn-ghost-sm" onClick={onDisconnectDrive}>
-                  <LogOut size={13} />
+                <Button variant="ghost" size="sm" onClick={onDisconnectDrive}>
+                  <LogOut className="h-3.5 w-3.5" />
                   <span>Sign Out</span>
-                </button>
+                </Button>
               )}
               {config.mode === 'drive' && (
-                <button type="button" className="btn-secondary-sm" onClick={onSwitchToLocal}>
-                  <HardDrive size={13} />
-                  <span>Use Local Vault</span>
-                </button>
+                <Button variant="outline" size="sm" onClick={onSwitchToLocal}>
+                  <HardDrive className="h-3.5 w-3.5" />
+                  <span>Local Vault</span>
+                </Button>
               )}
             </div>
           </div>
 
-          <form onSubmit={handleSubmit} className="settings-form">
-            <label className="form-field">
-              <span>Google OAuth Client ID</span>
-              <input
+          <form onSubmit={handleSubmit} className="space-y-3.5">
+            <label className="block space-y-1.5">
+              <span className="font-medium text-foreground">Google OAuth Client ID</span>
+              <Input
                 type="text"
                 placeholder="1234567890-abcdefg.apps.googleusercontent.com"
                 value={clientId}
@@ -109,10 +132,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
             </label>
 
-            <div className="form-row-2">
-              <label className="form-field">
-                <span>Drive Folder Name</span>
-                <input
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="block space-y-1.5">
+                <span className="font-medium text-foreground">Drive Folder Name</span>
+                <Input
                   type="text"
                   placeholder="DriveNotes"
                   value={folderName}
@@ -120,89 +143,130 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
               </label>
 
-              <label className="form-field">
-                <span>Folder ID (optional)</span>
-                <input
+              <label className="block space-y-1.5">
+                <span className="font-medium text-foreground">Folder ID (optional)</span>
+                <Input
                   type="text"
-                  placeholder="Leave blank to find/create by name"
+                  placeholder="Auto-find or create by name"
                   value={folderId}
                   onChange={(e) => setFolderId(e.target.value)}
                 />
               </label>
             </div>
 
-            <div className="form-field">
-              <span>Google Drive Permission Scope</span>
-              <div className="scope-options">
-                <label className={`scope-card ${scope === 'drive.file' ? 'active' : ''}`}>
+            <div className="space-y-1.5">
+              <span className="font-medium text-foreground">Google Drive Permission Scope</span>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <label
+                  className={cn(
+                    'flex cursor-pointer items-start gap-2 rounded-lg border p-2.5 transition-colors',
+                    scope === 'drive.file'
+                      ? 'border-primary bg-primary/10'
+                      : 'border-border bg-background hover:bg-accent/50'
+                  )}
+                >
                   <input
                     type="radio"
                     name="scope"
                     checked={scope === 'drive.file'}
                     onChange={() => setScope('drive.file')}
+                    className="mt-0.5 accent-primary"
                   />
                   <div>
-                    <strong>App-created files only (Recommended)</strong>
-                    <p>Only accesses the folder & notes created by DriveNotes.</p>
+                    <div className="font-semibold text-foreground">App-created files only</div>
+                    <p className="mt-0.5 text-[11px] text-muted-foreground leading-snug">
+                      Recommended. Only accesses the DriveNotes folder &amp; notes this app creates.
+                    </p>
                   </div>
                 </label>
 
-                <label className={`scope-card ${scope === 'drive' ? 'active' : ''}`}>
+                <label
+                  className={cn(
+                    'flex cursor-pointer items-start gap-2 rounded-lg border p-2.5 transition-colors',
+                    scope === 'drive'
+                      ? 'border-primary bg-primary/10'
+                      : 'border-border bg-background hover:bg-accent/50'
+                  )}
+                >
                   <input
                     type="radio"
                     name="scope"
                     checked={scope === 'drive'}
                     onChange={() => setScope('drive')}
+                    className="mt-0.5 accent-primary"
                   />
                   <div>
-                    <strong>Existing Drive folder (Full Drive access)</strong>
-                    <p>Needed only if opening an existing Obsidian/Logseq folder already on Drive.</p>
+                    <div className="font-semibold text-foreground">Existing Drive folder</div>
+                    <p className="mt-0.5 text-[11px] text-muted-foreground leading-snug">
+                      Needed only to open an existing Obsidian/Logseq folder already on Drive.
+                    </p>
                   </div>
                 </label>
               </div>
             </div>
 
-            {connectError && <div className="error-box">{connectError}</div>}
+            {connectError && (
+              <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive">
+                {connectError}
+              </div>
+            )}
 
-            <div className="form-actions">
-              <button type="submit" className="btn-primary" disabled={isConnecting}>
-                <Cloud size={15} />
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <Button type="submit" disabled={isConnecting}>
+                <Cloud className="h-3.5 w-3.5" />
                 <span>{isConnecting ? 'Connecting…' : 'Sign in & Connect Google Drive'}</span>
-              </button>
-              <button type="button" className="btn-secondary" onClick={onExportBackup}>
-                <Download size={15} />
+              </Button>
+              <Button type="button" variant="outline" onClick={onExportBackup}>
+                <Download className="h-3.5 w-3.5" />
                 <span>Export Vault JSON</span>
-              </button>
+              </Button>
             </div>
           </form>
 
-          <details className="setup-guide">
-            <summary>How to get a free Google OAuth Client ID (2 minutes)</summary>
-            <ol>
+          <details className="rounded-lg border border-border bg-background p-3">
+            <summary className="cursor-pointer font-semibold text-primary">
+              How to get a free Google OAuth Client ID (2 minutes)
+            </summary>
+            <ol className="mt-2.5 list-decimal space-y-1.5 pl-4 text-muted-foreground leading-relaxed">
               <li>
-                Open <a href="https://console.cloud.google.com/" target="_blank" rel="noreferrer">Google Cloud Console</a> and create a new project.
+                Open{' '}
+                <a
+                  href="https://console.cloud.google.com/"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-primary underline"
+                >
+                  Google Cloud Console
+                </a>{' '}
+                and create a free project.
               </li>
               <li>
-                Go to <strong>APIs &amp; Services → Library</strong>, enable <strong>Google Drive API</strong>.
+                Go to <strong className="text-foreground">APIs &amp; Services → Library</strong> and enable{' '}
+                <strong className="text-foreground">Google Drive API</strong>.
               </li>
               <li>
-                Under <strong>Google Auth Platform → Audience</strong> (OAuth consent screen), choose <strong>External</strong>, leave it in <strong>Testing</strong>, and add your Gmail address as a <strong>Test user</strong>.
+                Under <strong className="text-foreground">Google Auth Platform → Audience</strong>, choose{' '}
+                <strong className="text-foreground">External</strong>, keep it in{' '}
+                <strong className="text-foreground">Testing</strong>, and add your Gmail under{' '}
+                <strong className="text-foreground">Test users</strong>.
               </li>
               <li>
-                Under <strong>Clients → Create Client → Web application</strong>, add this exact origin to <strong>Authorized JavaScript origins</strong>:
-                <div className="origin-copy-row">
-                  <code>{origin}</code>
-                  <button type="button" className="btn-tiny" onClick={handleCopyOrigin}>
-                    {copiedOrigin ? <Check size={12} /> : <Copy size={12} />}
+                Create a <strong className="text-foreground">Web application</strong> client and add this exact{' '}
+                <strong className="text-foreground">Authorized JavaScript origin</strong>:
+                <div className="mt-1.5 flex items-center gap-2">
+                  <code className="rounded bg-muted px-2 py-1 font-mono text-[11px] text-foreground">
+                    {origin}
+                  </code>
+                  <Button type="button" variant="outline" size="sm" className="h-6 px-2 text-[11px]" onClick={handleCopyOrigin}>
+                    {copiedOrigin ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
                     <span>{copiedOrigin ? 'Copied' : 'Copy'}</span>
-                  </button>
+                  </Button>
                 </div>
               </li>
-              <li>Paste the generated Client ID above and click <strong>Sign in &amp; Connect Google Drive</strong>.</li>
             </ol>
           </details>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 };

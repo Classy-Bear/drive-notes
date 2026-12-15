@@ -18,6 +18,14 @@ export function normalizeLinkKey(text: string): string {
   return stripMdExtension(text).trim().toLowerCase();
 }
 
+export function slugifyHeading(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, '')
+    .trim()
+    .replace(/\s+/g, '-');
+}
+
 export function extractWikiLinks(content: string): string[] {
   const links = new Set<string>();
   const withoutCode = content.replace(/```[\s\S]*?```/g, '').replace(/`[^`]+`/g, '');
@@ -54,12 +62,7 @@ export function extractHeadings(content: string): HeadingItem[] {
     const m = /^(#{1,6})\s+(.+)$/.exec(line);
     if (m) {
       const text = m[2].replace(/\s+#*$/, '').trim();
-      const slug = text
-        .toLowerCase()
-        .replace(/[^a-z0-9\s-]/g, '')
-        .trim()
-        .replace(/\s+/g, '-');
-      headings.push({ level: m[1].length, text, slug });
+      headings.push({ level: m[1].length, text, slug: slugifyHeading(text) });
     }
   }
   return headings;
@@ -116,7 +119,7 @@ export function getTodayIsoDate(): string {
 }
 
 export function createDailyNoteTemplate(dateStr: string): string {
-  return `# ${dateStr}\n\n## Focus\n- [ ] \n\n## Notes\n- \n\n## Links\n- [[Welcome]]\n`;
+  return `# ${dateStr}\n\n> [!NOTE] Daily Journal\n> Capture quick tasks, ideas, and \`[[links]]\` — press **Ctrl+S** whenever you want to save to Google Drive.\n\n## Focus\n- [ ] \n\n## Notes\n- \n\n## Links\n- [[Welcome]]\n`;
 }
 
 function escapeAttr(value: string): string {
@@ -128,7 +131,6 @@ function escapeAttr(value: string): string {
 }
 
 export function renderMarkdownToHtml(markdown: string, existingNoteKeys: Set<string>): string {
-  // Protect fenced and inline code blocks before transforming [[wiki-links]] and #tags
   const codePlaceholders: string[] = [];
   let processed = markdown.replace(/```[\s\S]*?```|`[^`\n]+`/g, (match) => {
     const idx = codePlaceholders.length;
@@ -145,7 +147,7 @@ export function renderMarkdownToHtml(markdown: string, existingNoteKeys: Set<str
     return `<a href="#wikilink" class="${cls}" data-wikilink="${escapeAttr(cleanTarget)}">${escapeAttr(label)}</a>`;
   });
 
-  // Transform #tags into subtle clickable pills (avoiding markdown headings at start of line)
+  // Transform #tags into clickable pills (avoiding headings at start of line)
   processed = processed.replace(/(^|[\s(])#([a-zA-Z][a-zA-Z0-9_/-]*)/g, (_full, prefix: string, tag: string) => {
     return `${prefix}<span class="md-tag" data-tag="${escapeAttr(tag)}">#${escapeAttr(tag)}</span>`;
   });
@@ -171,9 +173,29 @@ export function renderMarkdownToHtml(markdown: string, existingNoteKeys: Set<str
     breaks: true,
   }) as string;
 
-  // Enable task-list checkboxes (marked outputs attributes in any order, e.g. <input disabled="" type="checkbox">)
+  // Add slug IDs to headings so Outline clicks scroll smoothly to the target section
+  const withHeadingIds = rawHtml.replace(
+    /<(h[1-6])>([\s\S]*?)<\/\1>/gi,
+    (_full, tag: string, inner: string) => {
+      const plain = inner.replace(/<[^>]+>/g, '').trim();
+      const slug = slugifyHeading(plain);
+      return `<${tag} id="heading-${escapeAttr(slug)}">${inner}</${tag}>`;
+    }
+  );
+
+  // Transform Obsidian-style Callout blockquotes: > [!NOTE] Optional title
+  const withCallouts = withHeadingIds.replace(
+    /<blockquote>\s*<p>\[!(NOTE|TIP|INFO|WARNING|IMPORTANT|CAUTION)\]([^\n<]*)(?:<br\s*\/?>\s*)?([\s\S]*?)<\/p>([\s\S]*?)<\/blockquote>/gi,
+    (_full, rawKind: string, customTitle: string, firstBody: string, rest: string) => {
+      const kind = rawKind.toLowerCase();
+      const title = customTitle.trim() || rawKind.toUpperCase();
+      return `<div class="callout callout-${kind}"><div class="callout-title">${escapeAttr(title)}</div><p>${firstBody}</p>${rest}</div>`;
+    }
+  );
+
+  // Enable task-list checkboxes (marked v15 emits attributes in any order)
   let checkboxIndex = 0;
-  const interactiveHtml = rawHtml.replace(/<input\b([^>]*)>/gi, (full, attrs: string) => {
+  const interactiveHtml = withCallouts.replace(/<input\b([^>]*)>/gi, (full, attrs: string) => {
     if (!/type=["']checkbox["']/i.test(attrs)) return full;
     const idx = checkboxIndex++;
     const isChecked = /\bchecked\b/i.test(attrs);
@@ -181,7 +203,7 @@ export function renderMarkdownToHtml(markdown: string, existingNoteKeys: Set<str
   });
 
   return DOMPurify.sanitize(interactiveHtml, {
-    ADD_ATTR: ['data-wikilink', 'data-tag', 'data-checkbox-idx', 'data-todo-idx', 'target'],
+    ADD_ATTR: ['data-wikilink', 'data-tag', 'data-checkbox-idx', 'data-todo-idx', 'target', 'id'],
   });
 }
 
@@ -235,4 +257,89 @@ export function toggleLogseqTodoAtIndex(markdown: string, targetIndex: number): 
   }
 
   return lines.join('\n');
+}
+
+/**
+ * Obsidian / Logseq Ctrl+Enter shortcut:
+ * - `- [ ] foo` -> `- [x] foo`
+ * - `- [x] foo` -> `- [ ] foo`
+ * - `- TODO foo` -> `- DONE foo`
+ * - `- DONE foo` -> `- TODO foo`
+ * - `- foo` -> `- [ ] foo`
+ * - `foo` -> `- [ ] foo`
+ */
+export function toggleTodoOnLine(
+  markdown: string,
+  cursorPos: number
+): { nextText: string; nextCursor: number } {
+  const lineStart = markdown.lastIndexOf('\n', cursorPos - 1) + 1;
+  const lineEndIdx = markdown.indexOf('\n', cursorPos);
+  const lineEnd = lineEndIdx === -1 ? markdown.length : lineEndIdx;
+  const line = markdown.slice(lineStart, lineEnd);
+
+  let nextLine = line;
+  let delta = 0;
+
+  const checkMatch = /^(\s*[-*+]\s+\[)([ xX])(\])(.*)$/.exec(line);
+  const todoMatch = /^(\s*[-*+]\s+)(TODO|DOING|DONE)(\s+.*)$/.exec(line);
+  const bulletMatch = /^(\s*[-*+]\s+)(.*)$/.exec(line);
+
+  if (checkMatch) {
+    const next = checkMatch[2].toLowerCase() === 'x' ? ' ' : 'x';
+    nextLine = `${checkMatch[1]}${next}${checkMatch[3]}${checkMatch[4]}`;
+  } else if (todoMatch) {
+    const next = todoMatch[2] === 'DONE' ? 'TODO' : 'DONE';
+    nextLine = `${todoMatch[1]}${next}${todoMatch[3]}`;
+    delta = next.length - todoMatch[2].length;
+  } else if (bulletMatch) {
+    nextLine = `${bulletMatch[1]}[ ] ${bulletMatch[2]}`;
+    delta = 4;
+  } else {
+    const indentMatch = /^(\s*)(.*)$/.exec(line)!;
+    nextLine = `${indentMatch[1]}- [ ] ${indentMatch[2]}`;
+    delta = 6;
+  }
+
+  const nextText = markdown.slice(0, lineStart) + nextLine + markdown.slice(lineEnd);
+  return { nextText, nextCursor: Math.max(lineStart, cursorPos + delta) };
+}
+
+/**
+ * Logseq / Obsidian Alt+ArrowUp / Alt+ArrowDown line movement.
+ */
+export function moveLineVertical(
+  markdown: string,
+  cursorPos: number,
+  direction: 'up' | 'down'
+): { nextText: string; nextCursor: number } | null {
+  const lines = markdown.split('\n');
+  let charAcc = 0;
+  let lineIdx = 0;
+  let colOffset = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const len = lines[i].length;
+    if (cursorPos <= charAcc + len) {
+      lineIdx = i;
+      colOffset = cursorPos - charAcc;
+      break;
+    }
+    charAcc += len + 1;
+  }
+
+  const targetIdx = direction === 'up' ? lineIdx - 1 : lineIdx + 1;
+  if (targetIdx < 0 || targetIdx >= lines.length) return null;
+
+  const swapped = [...lines];
+  [swapped[lineIdx], swapped[targetIdx]] = [swapped[targetIdx], swapped[lineIdx]];
+
+  let newStart = 0;
+  for (let i = 0; i < targetIdx; i++) {
+    newStart += swapped[i].length + 1;
+  }
+
+  return {
+    nextText: swapped.join('\n'),
+    nextCursor: newStart + Math.min(colOffset, swapped[targetIdx].length),
+  };
 }
