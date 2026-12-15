@@ -150,6 +150,17 @@ export function renderMarkdownToHtml(markdown: string, existingNoteKeys: Set<str
     return `${prefix}<span class="md-tag" data-tag="${escapeAttr(tag)}">#${escapeAttr(tag)}</span>`;
   });
 
+  // Transform Logseq-style list TODO / DOING / DONE markers into clickable badges
+  let logseqTodoIdx = 0;
+  processed = processed.replace(
+    /^(\s*[-*+]\s+)(TODO|DOING|DONE)(\s+)/gm,
+    (_full, prefix: string, status: string, space: string) => {
+      const idx = logseqTodoIdx++;
+      const lower = status.toLowerCase();
+      return `${prefix}<button type="button" class="md-todo-badge md-todo-${lower}" data-todo-idx="${idx}" title="Click to toggle TODO / DONE">${status}</button>${space}`;
+    }
+  );
+
   // Restore code blocks
   processed = processed.replace(/@@CODE_BLOCK_(\d+)@@/g, (_full, idxStr: string) => {
     return codePlaceholders[Number(idxStr)] ?? '';
@@ -160,28 +171,68 @@ export function renderMarkdownToHtml(markdown: string, existingNoteKeys: Set<str
     breaks: true,
   }) as string;
 
-  // Enable task-list checkboxes so clicking them toggles the markdown source
+  // Enable task-list checkboxes (marked outputs attributes in any order, e.g. <input disabled="" type="checkbox">)
   let checkboxIndex = 0;
-  const interactiveHtml = rawHtml.replace(
-    /<input([^>]*?)type="checkbox"([^>]*?)disabled=""([^>]*?)>/gi,
-    (_m, a: string, b: string, c: string) => {
-      const idx = checkboxIndex++;
-      return `<input${a}type="checkbox"${b} data-checkbox-idx="${idx}" class="md-checkbox"${c}>`;
-    }
-  );
+  const interactiveHtml = rawHtml.replace(/<input\b([^>]*)>/gi, (full, attrs: string) => {
+    if (!/type=["']checkbox["']/i.test(attrs)) return full;
+    const idx = checkboxIndex++;
+    const isChecked = /\bchecked\b/i.test(attrs);
+    return `<input type="checkbox"${isChecked ? ' checked=""' : ''} data-checkbox-idx="${idx}" class="md-checkbox">`;
+  });
 
   return DOMPurify.sanitize(interactiveHtml, {
-    ADD_ATTR: ['data-wikilink', 'data-tag', 'data-checkbox-idx', 'target'],
+    ADD_ATTR: ['data-wikilink', 'data-tag', 'data-checkbox-idx', 'data-todo-idx', 'target'],
   });
 }
 
 export function toggleCheckboxAtIndex(markdown: string, targetIndex: number): string {
+  const lines = markdown.split('\n');
+  let inCode = false;
   let idx = 0;
-  return markdown.replace(/^(\s*[-*+]\s+\[)([ xX])(\])/gm, (full, before: string, state: string, after: string) => {
-    if (idx++ === targetIndex) {
-      const next = state.toLowerCase() === 'x' ? ' ' : 'x';
-      return `${before}${next}${after}`;
+
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim().startsWith('```')) {
+      inCode = !inCode;
+      continue;
     }
-    return full;
-  });
+    if (inCode) continue;
+
+    const match = /^(\s*[-*+]\s+\[)([ xX])(\])(.*)$/.exec(lines[i]);
+    if (match) {
+      if (idx === targetIndex) {
+        const next = match[2].toLowerCase() === 'x' ? ' ' : 'x';
+        lines[i] = `${match[1]}${next}${match[3]}${match[4]}`;
+        break;
+      }
+      idx++;
+    }
+  }
+
+  return lines.join('\n');
+}
+
+export function toggleLogseqTodoAtIndex(markdown: string, targetIndex: number): string {
+  const lines = markdown.split('\n');
+  let inCode = false;
+  let idx = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim().startsWith('```')) {
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) continue;
+
+    const match = /^(\s*[-*+]\s+)(TODO|DOING|DONE)(\s+.*)$/.exec(lines[i]);
+    if (match) {
+      if (idx === targetIndex) {
+        const next = match[2] === 'DONE' ? 'TODO' : 'DONE';
+        lines[i] = `${match[1]}${next}${match[3]}`;
+        break;
+      }
+      idx++;
+    }
+  }
+
+  return lines.join('\n');
 }

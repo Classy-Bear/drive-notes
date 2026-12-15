@@ -10,7 +10,11 @@ import {
   List,
 } from 'lucide-react';
 import type { EditorViewMode, NoteItem } from '../types';
-import { renderMarkdownToHtml, toggleCheckboxAtIndex } from '../lib/markdown';
+import {
+  renderMarkdownToHtml,
+  toggleCheckboxAtIndex,
+  toggleLogseqTodoAtIndex,
+} from '../lib/markdown';
 
 interface MarkdownEditorProps {
   note: NoteItem;
@@ -265,11 +269,24 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   const handlePreviewClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
 
-    // Interactive checklist toggle
-    if (target.matches('input[data-checkbox-idx]')) {
-      const idx = Number(target.getAttribute('data-checkbox-idx'));
+    // Interactive Markdown checklist toggle (- [ ] / - [x])
+    const checkboxEl = target.closest('input[data-checkbox-idx]') as HTMLInputElement | null;
+    if (checkboxEl) {
+      e.preventDefault();
+      const idx = Number(checkboxEl.getAttribute('data-checkbox-idx'));
       if (!Number.isNaN(idx)) {
         onChange(toggleCheckboxAtIndex(content, idx));
+      }
+      return;
+    }
+
+    // Interactive Logseq-style TODO / DOING / DONE toggle
+    const todoEl = target.closest('[data-todo-idx]') as HTMLElement | null;
+    if (todoEl) {
+      e.preventDefault();
+      const idx = Number(todoEl.getAttribute('data-todo-idx'));
+      if (!Number.isNaN(idx)) {
+        onChange(toggleLogseqTodoAtIndex(content, idx));
       }
       return;
     }
