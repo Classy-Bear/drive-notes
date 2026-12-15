@@ -6,6 +6,7 @@ import {
   Eye,
   Menu,
   Moon,
+  PanelLeft,
   PanelRight,
   Pencil,
   Save,
@@ -61,6 +62,7 @@ export const App: React.FC = () => {
   const initialPrefs = useMemo(() => loadUiPrefs(), []);
   const [theme, setTheme] = useState<ThemeMode>(initialPrefs.theme);
   const [viewMode, setViewMode] = useState<EditorViewMode>(initialPrefs.viewMode);
+  const [leftSidebarOpen, setLeftSidebarOpen] = useState<boolean>(initialPrefs.leftSidebarOpen);
   const [rightPanelOpen, setRightPanelOpen] = useState<boolean>(initialPrefs.rightPanelOpen);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
@@ -104,8 +106,8 @@ export const App: React.FC = () => {
   // Apply theme attribute & persist UI preferences
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
-    saveUiPrefs({ theme, viewMode, rightPanelOpen });
-  }, [theme, viewMode, rightPanelOpen]);
+    saveUiPrefs({ theme, viewMode, leftSidebarOpen, rightPanelOpen });
+  }, [theme, viewMode, leftSidebarOpen, rightPanelOpen]);
 
   const vaultKey = useMemo(
     () => (config.mode === 'drive' ? `drive:${rootFolderId || config.driveFolderName}` : 'local'),
@@ -639,6 +641,9 @@ export const App: React.FC = () => {
       } else if (e.altKey && e.key.toLowerCase() === 'd') {
         e.preventDefault();
         void handleOpenToday();
+      } else if ((e.ctrlKey || e.metaKey) && e.key === '\\') {
+        e.preventDefault();
+        setLeftSidebarOpen((o) => !o);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -683,6 +688,7 @@ export const App: React.FC = () => {
         dirtyNoteIds={dirtyNoteIds}
         isConnected={isDriveConnected}
         isRefreshing={isRefreshing}
+        desktopOpen={leftSidebarOpen}
         mobileOpen={mobileSidebarOpen}
         onCloseMobile={() => setMobileSidebarOpen(false)}
         onSelectNote={(id) => {
@@ -714,6 +720,15 @@ export const App: React.FC = () => {
               aria-label="Open sidebar"
             >
               <Menu size={17} />
+            </button>
+            <button
+              type="button"
+              className={`icon-btn hide-mobile ${leftSidebarOpen ? 'active-btn' : ''}`}
+              onClick={() => setLeftSidebarOpen((o) => !o)}
+              title="Toggle sidebar (Ctrl+\)"
+              aria-label="Toggle sidebar"
+            >
+              <PanelLeft size={16} />
             </button>
 
             {activeNote ? (

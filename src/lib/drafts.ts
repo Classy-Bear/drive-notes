@@ -33,6 +33,7 @@ export function saveConfig(config: VaultConfig): void {
 export interface UiPrefs {
   theme: ThemeMode;
   viewMode: EditorViewMode;
+  leftSidebarOpen: boolean;
   rightPanelOpen: boolean;
 }
 
@@ -40,16 +41,17 @@ export function loadUiPrefs(): UiPrefs {
   try {
     const raw = localStorage.getItem(UI_PREFS_KEY);
     if (!raw) {
-      return { theme: 'dark', viewMode: 'split', rightPanelOpen: true };
+      return { theme: 'dark', viewMode: 'split', leftSidebarOpen: true, rightPanelOpen: true };
     }
     const parsed = JSON.parse(raw) as Partial<UiPrefs>;
     return {
       theme: parsed.theme === 'light' ? 'light' : 'dark',
       viewMode: parsed.viewMode === 'edit' || parsed.viewMode === 'preview' ? parsed.viewMode : 'split',
+      leftSidebarOpen: typeof parsed.leftSidebarOpen === 'boolean' ? parsed.leftSidebarOpen : true,
       rightPanelOpen: typeof parsed.rightPanelOpen === 'boolean' ? parsed.rightPanelOpen : true,
     };
   } catch {
-    return { theme: 'dark', viewMode: 'split', rightPanelOpen: true };
+    return { theme: 'dark', viewMode: 'split', leftSidebarOpen: true, rightPanelOpen: true };
   }
 }
 

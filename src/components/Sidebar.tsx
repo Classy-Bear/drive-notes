@@ -26,6 +26,7 @@ interface SidebarProps {
   dirtyNoteIds: Set<string>;
   isConnected: boolean;
   isRefreshing: boolean;
+  desktopOpen: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onSelectNote: (noteId: string) => void;
@@ -53,6 +54,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   dirtyNoteIds,
   isConnected,
   isRefreshing,
+  desktopOpen,
   mobileOpen,
   onCloseMobile,
   onSelectNote,
@@ -193,7 +195,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <>
       {mobileOpen && <div className="mobile-backdrop" onClick={onCloseMobile} />}
-      <aside className={`sidebar ${mobileOpen ? 'open' : ''}`}>
+      <aside className={`sidebar ${desktopOpen ? '' : 'desktop-collapsed'} ${mobileOpen ? 'open' : ''}`}>
         <div className="sidebar-header">
           <div className="vault-badge" onClick={onOpenSettings} title="Vault & Google Drive Settings">
             {mode === 'drive' ? (
