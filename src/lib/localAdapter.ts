@@ -1,4 +1,4 @@
-import type { FolderItem, NoteItem, VaultAdapter, VaultListing } from '../types';
+import type { FolderItem, NoteItem, UploadedAsset, VaultAdapter, VaultListing } from '../types';
 import { createDailyNoteTemplate, ensureMdExtension, getTodayIsoDate, stripMdExtension } from './markdown';
 
 const LOCAL_STORAGE_KEY = 'drivenotes:local-vault:v1';
@@ -229,5 +229,44 @@ export class LocalVaultAdapter implements VaultAdapter {
     const store = loadStore();
     store.notes = store.notes.filter((n) => n.id !== noteId);
     persistStore(store);
+  }
+
+  async uploadAsset(file: File): Promise<UploadedAsset> {
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ''));
+      reader.onerror = () => reject(new Error('Failed to read image file.'));
+      reader.readAsDataURL(file);
+    });
+
+    const ext = file.name.includes('.')
+      ? file.name.slice(file.name.lastIndexOf('.')).toLowerCase()
+      : `.${(file.type.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '')}`;
+    const base = file.name
+      ? file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 32)
+      : 'image';
+    const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+    const name = `${base || 'image'}-${stamp}${ext}`;
+    const assetPath = `assets/${name}`;
+
+    try {
+      localStorage.setItem(`drivenotes:local-asset:v1:${assetPath}`, dataUrl);
+    } catch {
+      throw new Error(
+        'Image is too large for Local Demo Vault browser storage. Connect Google Drive to store full-size images.'
+      );
+    }
+
+    return {
+      id: makeId('asset'),
+      name,
+      assetPath,
+      previewUrl: dataUrl,
+    };
+  }
+
+  async resolveAssetUrl(assetPath: string): Promise<string | null> {
+    const normalized = assetPath.replace(/^\.\//, '');
+    return localStorage.getItem(`drivenotes:local-asset:v1:${normalized}`);
   }
 }

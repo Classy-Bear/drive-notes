@@ -420,3 +420,24 @@
   background: var(--card);
   font-weight: 600;
 }
+
+.obsidian-prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  margin: 0.75em 0;
+  display: block;
+}
+
+.obsidian-prose .md-image-loading {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  margin: 0.5em 0;
+  border-radius: 8px;
+  border: 1px dashed var(--border);
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: 12px;
+}

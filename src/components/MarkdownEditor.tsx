@@ -5,10 +5,12 @@ import {
   Code,
   Download,
   Heading2,
+  ImagePlus,
   Italic,
   Link2,
   List,
   ListTodo,
+  Loader2,
   MessageSquareQuote,
   Slash,
   Table,
@@ -32,9 +34,12 @@ interface MarkdownEditorProps {
   allNotes: NoteItem[];
   backlinks: BacklinkMatch[];
   existingNoteKeys: Set<string>;
+  assetUrlMap: Record<string, string>;
+  isUploadingImage: boolean;
   scrollToHeading: { slug: string; nonce: number } | null;
   onChange: (nextContent: string) => void;
   onInlineRename: (newTitle: string) => Promise<void>;
+  onUploadImages: (files: File[]) => Promise<Array<{ name: string; assetPath: string }>>;
   onSelectNote: (noteId: string) => void;
   onFollowWikiLink: (targetTitle: string) => void;
   onSelectTag: (tag: string) => void;
@@ -59,6 +64,7 @@ interface SlashCommand {
 }
 
 const SLASH_COMMANDS: SlashCommand[] = [
+  { id: 'image', label: 'Upload Image', hint: 'Save to assets/', insert: () => '' },
   { id: 'todo', label: 'Checkbox Todo', hint: '- [ ] task', insert: () => '- [ ] ' },
   { id: 'logseq-todo', label: 'Logseq TODO', hint: '- TODO task', insert: () => '- TODO ' },
   { id: 'h2', label: 'Heading 2', hint: '## Section', insert: () => '## ' },
@@ -103,9 +109,12 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   allNotes,
   backlinks,
   existingNoteKeys,
+  assetUrlMap,
+  isUploadingImage,
   scrollToHeading,
   onChange,
   onInlineRename,
+  onUploadImages,
   onSelectNote,
   onFollowWikiLink,
   onSelectTag,
@@ -113,10 +122,12 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [wikiSuggest, setWikiSuggest] = useState<WikiSuggestState | null>(null);
   const [slashState, setSlashState] = useState<SlashState | null>(null);
   const [menuIndex, setMenuIndex] = useState(0);
+  const [isDraggingImage, setIsDraggingImage] = useState(false);
 
   const [titleDraft, setTitleDraft] = useState(note.title);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
@@ -138,8 +149,8 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   }, [scrollToHeading]);
 
   const previewHtml = useMemo(
-    () => (viewMode === 'edit' ? '' : renderMarkdownToHtml(content, existingNoteKeys)),
-    [content, existingNoteKeys, viewMode]
+    () => (viewMode === 'edit' ? '' : renderMarkdownToHtml(content, existingNoteKeys, assetUrlMap)),
+    [content, existingNoteKeys, assetUrlMap, viewMode]
   );
 
   const previewHasLeadingH1 = useMemo(
@@ -224,10 +235,50 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
     });
   };
 
+  const insertImagesAtCursor = async (files: File[], replaceRange?: { start: number; end: number }) => {
+    const imageFiles = files.filter((f) => f.type.startsWith('image/'));
+    if (imageFiles.length === 0) return;
+
+    const el = textareaRef.current;
+    const start = replaceRange?.start ?? el?.selectionStart ?? content.length;
+    const end = replaceRange?.end ?? el?.selectionEnd ?? content.length;
+
+    const uploaded = await onUploadImages(imageFiles);
+    if (uploaded.length === 0) return;
+
+    const mdBlock = uploaded
+      .map((item) => `![${item.name}](${item.assetPath})`)
+      .join('\n');
+    const needsLeadingNewline = start > 0 && content[start - 1] !== '\n' ? '\n' : '';
+    const insertion = `${needsLeadingNewline}${mdBlock}\n`;
+    const next = content.slice(0, start) + insertion + content.slice(end);
+    onChange(next);
+
+    const nextCursor = start + insertion.length;
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(nextCursor, nextCursor);
+    });
+  };
+
   const applySlashCommand = (cmd: SlashCommand) => {
     const el = textareaRef.current;
     if (!el || !slashState) return;
     const cursorPos = el.selectionStart;
+
+    if (cmd.id === 'image') {
+      // Remove the typed /image token, then open the image file picker
+      const next = content.slice(0, slashState.startOffset) + content.slice(cursorPos);
+      onChange(next);
+      setSlashState(null);
+      requestAnimationFrame(() => {
+        el.focus();
+        el.setSelectionRange(slashState.startOffset, slashState.startOffset);
+        fileInputRef.current?.click();
+      });
+      return;
+    }
+
     const before = content.slice(0, slashState.startOffset);
     const after = content.slice(cursorPos);
     const insertion = cmd.insert();
@@ -558,7 +609,34 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
             <Button variant="ghost" size="icon-sm" onClick={() => wrapSelection('[[', ']]', 'Note Name')} title="Insert [[wiki-link]]">
               <Link2 className="h-3.5 w-3.5" />
             </Button>
+            <div className="mx-1 h-3.5 w-px bg-border" />
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              disabled={isUploadingImage}
+              onClick={() => fileInputRef.current?.click()}
+              title="Upload image (or paste Ctrl+V / drag & drop)"
+            >
+              {isUploadingImage ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+              ) : (
+                <ImagePlus className="h-3.5 w-3.5" />
+              )}
+            </Button>
           </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const files = e.target.files ? Array.from(e.target.files) : [];
+              e.target.value = '';
+              if (files.length > 0) void insertImagesAtCursor(files);
+            }}
+          />
 
           <div className="flex items-center gap-2">
             <span className="hidden sm:inline-flex items-center gap-1 text-[11px] text-muted-foreground">
@@ -580,11 +658,40 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       >
         {viewMode !== 'preview' && (
           <div
+            onDragOver={(e) => {
+              if (Array.from(e.dataTransfer.types).includes('Files')) {
+                e.preventDefault();
+                setIsDraggingImage(true);
+              }
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setIsDraggingImage(false);
+              }
+            }}
+            onDrop={(e) => {
+              const files = Array.from(e.dataTransfer.files).filter((f) =>
+                f.type.startsWith('image/')
+              );
+              setIsDraggingImage(false);
+              if (files.length > 0) {
+                e.preventDefault();
+                void insertImagesAtCursor(files);
+              }
+            }}
             className={cn(
               'relative flex min-h-0 flex-col bg-background overflow-hidden',
               viewMode === 'split' && 'lg:border-r lg:border-border'
             )}
           >
+            {isDraggingImage && (
+              <div className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-primary bg-background/90 backdrop-blur-xs">
+                <ImagePlus className="h-7 w-7 text-primary" />
+                <span className="text-sm font-semibold text-foreground">
+                  Drop image to upload into assets/
+                </span>
+              </div>
+            )}
             {/* Obsidian-style inline renameable note title (centered in full Edit mode) */}
             <div
               className={cn(
@@ -640,6 +747,17 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
                 detectPopovers(e.currentTarget.value, e.currentTarget.selectionStart)
               }
               onKeyDown={handleKeyDown}
+              onPaste={(e) => {
+                const items = Array.from(e.clipboardData?.items ?? []);
+                const imageFiles = items
+                  .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+                  .map((item) => item.getAsFile())
+                  .filter((f): f is File => f !== null);
+                if (imageFiles.length > 0) {
+                  e.preventDefault();
+                  void insertImagesAtCursor(imageFiles);
+                }
+              }}
               className={cn(
                 'flex-1 w-full resize-none border-0 bg-transparent px-6 pt-2 pb-16 sm:px-8 font-mono text-[13.5px] leading-[1.78] text-foreground outline-none placeholder:text-muted-foreground/60',
                 viewMode === 'edit' && 'mx-auto max-w-[800px]'

@@ -62,6 +62,13 @@ export class AuthExpiredError extends Error {
   }
 }
 
+export interface UploadedAsset {
+  id: string;
+  name: string;
+  assetPath: string;
+  previewUrl: string;
+}
+
 export interface VaultAdapter {
   readonly mode: VaultMode;
   listVault(): Promise<VaultListing>;
@@ -80,4 +87,6 @@ export interface VaultAdapter {
   createFolder(name: string, parentFolderId: string, parentPath: string): Promise<FolderItem>;
   renameNote(noteId: string, newTitle: string): Promise<{ name: string; title: string; modifiedTime: string }>;
   deleteNote(noteId: string): Promise<void>;
+  uploadAsset(file: File): Promise<UploadedAsset>;
+  resolveAssetUrl(assetPath: string): Promise<string | null>;
 }

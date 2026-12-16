@@ -4,6 +4,7 @@ import {
   type DriveScopeMode,
   type FolderItem,
   type NoteItem,
+  type UploadedAsset,
   type VaultAdapter,
   type VaultListing,
 } from '../types';
@@ -96,6 +97,9 @@ export class GoogleDriveAdapter implements VaultAdapter {
   private accessToken: string;
   private folderName: string;
   private rootFolderId: string;
+  private assetsFolderId = '';
+  private assetIdCache = new Map<string, string>();
+  private assetBlobCache = new Map<string, string>();
 
   constructor(accessToken: string, folderName: string, rootFolderId = '') {
     this.accessToken = accessToken;
@@ -214,6 +218,10 @@ export class GoogleDriveAdapter implements VaultAdapter {
       for (const item of children) {
         if (item.mimeType === FOLDER_MIME) {
           if (item.name.startsWith('.')) continue;
+          if (depth === 0 && item.name.toLowerCase() === 'assets') {
+            this.assetsFolderId = item.id;
+            continue;
+          }
           const nextPath = currentPath ? `${currentPath}/${item.name}` : item.name;
           const folder: FolderItem = {
             id: item.id,
@@ -398,5 +406,112 @@ export class GoogleDriveAdapter implements VaultAdapter {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ trashed: true }),
     });
+  }
+
+  private async ensureAssetsFolder(): Promise<string> {
+    if (this.assetsFolderId) return this.assetsFolderId;
+    const root = await this.ensureRootFolder();
+    const q = `name = 'assets' and '${root.id}' in parents and mimeType = '${FOLDER_MIME}' and trashed = false`;
+    const searchRes = await this.fetchDrive(
+      `${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=1`
+    );
+    const searchData = (await searchRes.json()) as { files?: DriveFileRecord[] };
+    if (searchData.files && searchData.files.length > 0) {
+      this.assetsFolderId = searchData.files[0].id;
+      return this.assetsFolderId;
+    }
+
+    const createRes = await this.fetchDrive(`${DRIVE_API}/files?fields=id,name`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'assets',
+        mimeType: FOLDER_MIME,
+        parents: [root.id],
+      }),
+    });
+    const created = (await createRes.json()) as DriveFileRecord;
+    this.assetsFolderId = created.id;
+    return created.id;
+  }
+
+  async uploadAsset(file: File): Promise<UploadedAsset> {
+    const assetsFolderId = await this.ensureAssetsFolder();
+    const ext = file.name.includes('.')
+      ? file.name.slice(file.name.lastIndexOf('.')).toLowerCase()
+      : `.${(file.type.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '')}`;
+    const base = file.name
+      ? file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 36)
+      : 'image';
+    const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+    const filename = `${base || 'image'}-${stamp}${ext}`;
+    const mimeType = file.type || 'image/png';
+
+    const boundary = `drivenotes_asset_${Date.now()}`;
+    const metadata = JSON.stringify({
+      name: filename,
+      mimeType,
+      parents: [assetsFolderId],
+    });
+
+    // Send raw binary file bytes cleanly using Blob parts (never corrupt binary data as UTF-8 strings)
+    const bodyBlob = new Blob([
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n`,
+      `--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`,
+      file,
+      `\r\n--${boundary}--`,
+    ]);
+
+    const res = await this.fetchDrive(
+      `${DRIVE_UPLOAD_API}/files?uploadType=multipart&fields=id,name`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': `multipart/related; boundary=${boundary}`,
+        },
+        body: bodyBlob,
+      }
+    );
+    const created = (await res.json()) as DriveFileRecord;
+    const assetPath = `assets/${created.name}`;
+    const previewUrl = URL.createObjectURL(file);
+
+    this.assetIdCache.set(assetPath, created.id);
+    this.assetBlobCache.set(assetPath, previewUrl);
+
+    return {
+      id: created.id,
+      name: created.name,
+      assetPath,
+      previewUrl,
+    };
+  }
+
+  async resolveAssetUrl(assetPath: string): Promise<string | null> {
+    const normalized = assetPath.replace(/^\.\//, '');
+    const cached = this.assetBlobCache.get(normalized);
+    if (cached) return cached;
+
+    let fileId = this.assetIdCache.get(normalized);
+    if (!fileId) {
+      const assetsFolderId = await this.ensureAssetsFolder();
+      const fileName = normalized.replace(/^assets\//i, '').replace(/'/g, "\\'");
+      const q = `name = '${fileName}' and '${assetsFolderId}' in parents and trashed = false`;
+      const searchRes = await this.fetchDrive(
+        `${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=1`
+      );
+      const data = (await searchRes.json()) as { files?: DriveFileRecord[] };
+      if (!data.files || data.files.length === 0) return null;
+      fileId = data.files[0].id;
+      this.assetIdCache.set(normalized, fileId);
+    }
+
+    const mediaRes = await this.fetchDrive(
+      `${DRIVE_API}/files/${encodeURIComponent(fileId)}?alt=media`
+    );
+    const blob = await mediaRes.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    this.assetBlobCache.set(normalized, blobUrl);
+    return blobUrl;
   }
 }

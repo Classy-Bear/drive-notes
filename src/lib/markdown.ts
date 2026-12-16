@@ -3,6 +3,8 @@ import DOMPurify from 'dompurify';
 import type { BacklinkMatch, HeadingItem, NoteItem } from '../types';
 
 const WIKILINK_RE = /\[\[([^\]|#]+)(?:#([^\]|]+))?(?:\|([^\]]+))?\]\]/g;
+const IMAGE_EMBED_RE = /!\[\[([^\]]+\.(?:png|jpe?g|gif|webp|svg|avif))\]\]/gi;
+const ASSET_MD_RE = /!\[[^\]]*\]\(((?:\.\/)?assets\/[^)\s]+)\)/gi;
 const TAG_RE = /(?:^|\s)#([a-zA-Z][a-zA-Z0-9_/-]*)/g;
 
 export function stripMdExtension(name: string): string {
@@ -26,9 +28,31 @@ export function slugifyHeading(text: string): string {
     .replace(/\s+/g, '-');
 }
 
+export function extractAssetPaths(content: string): string[] {
+  const paths = new Set<string>();
+  const withoutCode = content.replace(/```[\s\S]*?```/g, '').replace(/`[^`]+`/g, '');
+
+  let match: RegExpExecArray | null;
+  const mdRe = new RegExp(ASSET_MD_RE.source, 'gi');
+  while ((match = mdRe.exec(withoutCode)) !== null) {
+    paths.add(match[1].replace(/^\.\//, ''));
+  }
+
+  const embedRe = new RegExp(IMAGE_EMBED_RE.source, 'gi');
+  while ((match = embedRe.exec(withoutCode)) !== null) {
+    const raw = match[1].trim();
+    paths.add(raw.startsWith('assets/') ? raw : `assets/${raw}`);
+  }
+
+  return Array.from(paths);
+}
+
 export function extractWikiLinks(content: string): string[] {
   const links = new Set<string>();
-  const withoutCode = content.replace(/```[\s\S]*?```/g, '').replace(/`[^`]+`/g, '');
+  const withoutCode = content
+    .replace(/```[\s\S]*?```/g, '')
+    .replace(/`[^`]+`/g, '')
+    .replace(IMAGE_EMBED_RE, '');
   let match: RegExpExecArray | null;
   const re = new RegExp(WIKILINK_RE.source, 'g');
   while ((match = re.exec(withoutCode)) !== null) {
@@ -130,12 +154,23 @@ function escapeAttr(value: string): string {
     .replace(/>/g, '&gt;');
 }
 
-export function renderMarkdownToHtml(markdown: string, existingNoteKeys: Set<string>): string {
+export function renderMarkdownToHtml(
+  markdown: string,
+  existingNoteKeys: Set<string>,
+  assetUrlMap: Record<string, string> = {}
+): string {
   const codePlaceholders: string[] = [];
   let processed = markdown.replace(/```[\s\S]*?```|`[^`\n]+`/g, (match) => {
     const idx = codePlaceholders.length;
     codePlaceholders.push(match);
     return `@@CODE_BLOCK_${idx}@@`;
+  });
+
+  // Transform Obsidian image embeds ![[filename.png]] into standard Markdown image links
+  processed = processed.replace(IMAGE_EMBED_RE, (_full, rawTarget: string) => {
+    const clean = rawTarget.trim();
+    const assetPath = clean.startsWith('assets/') ? clean : `assets/${clean}`;
+    return `![${clean}](${assetPath})`;
   });
 
   // Transform [[Target]] or [[Target|Alias]] into clickable wiki-link anchors
@@ -202,8 +237,27 @@ export function renderMarkdownToHtml(markdown: string, existingNoteKeys: Set<str
     return `<input type="checkbox"${isChecked ? ' checked=""' : ''} data-checkbox-idx="${idx}" class="md-checkbox">`;
   });
 
-  return DOMPurify.sanitize(interactiveHtml, {
-    ADD_ATTR: ['data-wikilink', 'data-tag', 'data-checkbox-idx', 'data-todo-idx', 'target', 'id'],
+  // Resolve private vault image assets (assets/...) via authenticated blob/data URLs
+  const withResolvedImages = interactiveHtml.replace(/<img\b([^>]*)>/gi, (full, attrs: string) => {
+    const srcMatch = /\bsrc=["']([^"']+)["']/i.exec(attrs);
+    if (!srcMatch) return full;
+    const rawSrc = srcMatch[1];
+    if (!/^(?:\.\/)?assets\//i.test(rawSrc)) return full;
+
+    const normalized = rawSrc.replace(/^\.\//, '');
+    const resolved = assetUrlMap[normalized];
+    const altMatch = /\balt=["']([^"']*)["']/i.exec(attrs);
+    const alt = altMatch ? altMatch[1] : normalized;
+
+    if (!resolved) {
+      return `<span class="md-image-loading">Loading image: ${escapeAttr(alt)}…</span>`;
+    }
+    return `<img src="${escapeAttr(resolved)}" alt="${escapeAttr(alt)}" class="md-image" loading="lazy">`;
+  });
+
+  return DOMPurify.sanitize(withResolvedImages, {
+    ADD_ATTR: ['data-wikilink', 'data-tag', 'data-checkbox-idx', 'data-todo-idx', 'target', 'id', 'loading'],
+    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|blob):|data:image\/|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
   });
 }
 

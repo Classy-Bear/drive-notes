@@ -47,6 +47,7 @@ import {
 } from './lib/drafts';
 import {
   createDailyNoteTemplate,
+  extractAssetPaths,
   extractHeadings,
   extractTags,
   extractWikiLinks,
@@ -90,6 +91,8 @@ export const App: React.FC = () => {
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [contentMap, setContentMap] = useState<Record<string, string>>({});
   const [savedContentMap, setSavedContentMap] = useState<Record<string, string>>({});
+  const [assetUrlMap, setAssetUrlMap] = useState<Record<string, string>>({});
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
 
   // Multi-tab workspace + Back/Forward history (Obsidian UX)
   const [openTabIds, setOpenTabIds] = useState<string[]>([]);
@@ -379,6 +382,7 @@ export const App: React.FC = () => {
         setAuthExpiredPendingSave(false);
         setContentMap({});
         setSavedContentMap({});
+        setAssetUrlMap({});
         setRootFolderId(listing.rootFolderId);
         setVaultName(listing.rootFolderName);
         setFolders(listing.folders);
@@ -423,6 +427,7 @@ export const App: React.FC = () => {
     adapterRef.current = new LocalVaultAdapter();
     setContentMap({});
     setSavedContentMap({});
+    setAssetUrlMap({});
     setOpenTabIds([]);
     setSettingsOpen(false);
     void loadVault();
@@ -733,6 +738,64 @@ export const App: React.FC = () => {
       setIsIndexing(false);
     }
   };
+
+  const handleUploadImages = useCallback(
+    async (files: File[]): Promise<Array<{ name: string; assetPath: string }>> => {
+      setIsUploadingImage(true);
+      const uploaded: Array<{ name: string; assetPath: string }> = [];
+      try {
+        for (const file of files) {
+          const result = await adapterRef.current.uploadAsset(file);
+          setAssetUrlMap((prev) => ({ ...prev, [result.assetPath]: result.previewUrl }));
+          uploaded.push({ name: result.name, assetPath: result.assetPath });
+        }
+        if (uploaded.length > 0) {
+          pushToast(
+            adapterRef.current.mode === 'drive'
+              ? `Uploaded ${uploaded.length} image${uploaded.length > 1 ? 's' : ''} to DriveNotes/assets/`
+              : `Saved ${uploaded.length} image${uploaded.length > 1 ? 's' : ''} locally`,
+            'success'
+          );
+        }
+      } catch (err) {
+        if (err instanceof AuthExpiredError) {
+          setIsDriveConnected(false);
+          pushToast('Google session expired — reconnect Drive to upload images.', 'error');
+        } else {
+          pushToast(err instanceof Error ? err.message : 'Image upload failed', 'error');
+        }
+      } finally {
+        setIsUploadingImage(false);
+      }
+      return uploaded;
+    },
+    [pushToast]
+  );
+
+  // Resolve any private vault images (assets/...) referenced in the active note
+  useEffect(() => {
+    const assetPaths = extractAssetPaths(activeContent);
+    const missing = assetPaths.filter((p) => !assetUrlMap[p]);
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    void (async () => {
+      for (const path of missing) {
+        try {
+          const url = await adapterRef.current.resolveAssetUrl(path);
+          if (!cancelled && url) {
+            setAssetUrlMap((prev) => ({ ...prev, [path]: url }));
+          }
+        } catch {
+          // Ignore individual asset resolution errors cleanly
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeContent, assetUrlMap, isDriveConnected]);
 
   const handleRunCommand = (commandId: string) => {
     if (commandId === 'today') void handleOpenToday();
@@ -1108,9 +1171,12 @@ export const App: React.FC = () => {
                 allNotes={notes}
                 backlinks={backlinks}
                 existingNoteKeys={existingNoteKeys}
+                assetUrlMap={assetUrlMap}
+                isUploadingImage={isUploadingImage}
                 scrollToHeading={scrollToHeading}
                 onChange={handleContentChange}
                 onInlineRename={(nextTitle) => handleRenameNote(activeNote, nextTitle)}
+                onUploadImages={handleUploadImages}
                 onSelectNote={(id) => {
                   const target = notes.find((n) => n.id === id);
                   if (target) void activateNote(target);
