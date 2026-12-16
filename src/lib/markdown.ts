@@ -255,8 +255,17 @@ export function renderMarkdownToHtml(
     return `<img src="${escapeAttr(resolved)}" alt="${escapeAttr(alt)}" class="md-image" loading="lazy">`;
   });
 
-  return DOMPurify.sanitize(withResolvedImages, {
-    ADD_ATTR: ['data-wikilink', 'data-tag', 'data-checkbox-idx', 'data-todo-idx', 'target', 'id', 'loading'],
+  // Open external web links in a new tab so clicking them never navigates away from DriveNotes
+  const withSafeExternalLinks = withResolvedImages.replace(
+    /<a\b([^>]*href=["']https?:\/\/[^"']+["'][^>]*)>/gi,
+    (_full, attrs: string) => {
+      if (/\btarget=/i.test(attrs)) return `<a${attrs}>`;
+      return `<a${attrs} target="_blank" rel="noopener noreferrer">`;
+    }
+  );
+
+  return DOMPurify.sanitize(withSafeExternalLinks, {
+    ADD_ATTR: ['data-wikilink', 'data-tag', 'data-checkbox-idx', 'data-todo-idx', 'target', 'rel', 'id', 'loading'],
     ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|blob):|data:image\/|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
   });
 }

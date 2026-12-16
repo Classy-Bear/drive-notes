@@ -817,6 +817,18 @@ export const App: React.FC = () => {
         e.preventDefault();
         void handleSave(false);
       } else if (mod && e.key.toLowerCase() === 'k') {
+        const active = document.activeElement;
+        if (
+          active instanceof HTMLTextAreaElement &&
+          active.selectionStart !== active.selectionEnd
+        ) {
+          // Let MarkdownEditor wrap the selected word/text into a [label](url) link
+          return;
+        }
+        e.preventDefault();
+        setQuickSwitcherQuery('');
+        setQuickSwitcherOpen((prev) => !prev);
+      } else if (mod && e.key.toLowerCase() === 'p') {
         e.preventDefault();
         setQuickSwitcherQuery('');
         setQuickSwitcherOpen((prev) => !prev);

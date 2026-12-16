@@ -7,6 +7,7 @@ import {
   Heading2,
   ImagePlus,
   Italic,
+  Link,
   Link2,
   List,
   ListTodo,
@@ -310,6 +311,45 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
     });
   };
 
+  const insertMarkdownLink = () => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    const selected = content.slice(start, end);
+    const trimmed = selected.trim();
+
+    if (/^https?:\/\/\S+$/i.test(trimmed)) {
+      const label = 'link text';
+      const insertion = `[${label}](${trimmed})`;
+      const next = content.slice(0, start) + insertion + content.slice(end);
+      onChange(next);
+      requestAnimationFrame(() => {
+        el.focus();
+        el.setSelectionRange(start + 1, start + 1 + label.length);
+      });
+      return;
+    }
+
+    const label = selected || 'link text';
+    const placeholderUrl = 'url';
+    const insertion = `[${label}](${placeholderUrl})`;
+    const next = content.slice(0, start) + insertion + content.slice(end);
+    onChange(next);
+
+    const urlStart = start + label.length + 3;
+    const urlEnd = urlStart + placeholderUrl.length;
+    requestAnimationFrame(() => {
+      el.focus();
+      if (selected) {
+        // Text was selected -> highlight `url` so user can type or Ctrl+V immediately
+        el.setSelectionRange(urlStart, urlEnd);
+      } else {
+        el.setSelectionRange(start + 1, start + 1 + label.length);
+      }
+    });
+  };
+
   const prefixCurrentLine = (prefix: string) => {
     const el = textareaRef.current;
     if (!el) return;
@@ -381,6 +421,15 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       if (e.key === 'Escape') {
         e.preventDefault();
         setSlashState(null);
+        return;
+      }
+    }
+
+    // Ctrl+K with selected text -> wrap selection in [selected](url) link
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'k') {
+      if (el.selectionStart !== el.selectionEnd) {
+        e.preventDefault();
+        insertMarkdownLink();
         return;
       }
     }
@@ -606,6 +655,14 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
             >
               <Table className="h-3.5 w-3.5" />
             </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={insertMarkdownLink}
+              title="Insert web link (select text + Ctrl+K)"
+            >
+              <Link className="h-3.5 w-3.5" />
+            </Button>
             <Button variant="ghost" size="icon-sm" onClick={() => wrapSelection('[[', ']]', 'Note Name')} title="Insert [[wiki-link]]">
               <Link2 className="h-3.5 w-3.5" />
             </Button>
@@ -756,6 +813,27 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
                 if (imageFiles.length > 0) {
                   e.preventDefault();
                   void insertImagesAtCursor(imageFiles);
+                  return;
+                }
+
+                // Obsidian/Slack UX: pasting a URL onto selected text turns it into [selected](url)
+                const el = e.currentTarget;
+                if (el.selectionStart !== el.selectionEnd) {
+                  const pastedText = (e.clipboardData?.getData('text/plain') ?? '').trim();
+                  if (/^https?:\/\/\S+$/i.test(pastedText)) {
+                    e.preventDefault();
+                    const start = el.selectionStart;
+                    const end = el.selectionEnd;
+                    const selected = content.slice(start, end);
+                    const insertion = `[${selected}](${pastedText})`;
+                    const next = content.slice(0, start) + insertion + content.slice(end);
+                    onChange(next);
+                    const cursor = start + insertion.length;
+                    requestAnimationFrame(() => {
+                      el.focus();
+                      el.setSelectionRange(cursor, cursor);
+                    });
+                  }
                 }
               }}
               className={cn(
